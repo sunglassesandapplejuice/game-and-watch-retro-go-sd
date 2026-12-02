@@ -24,27 +24,29 @@ SD_CARD ?= 1
 # Set to 1 to try CRC on at init; cards that reject CMD59 or fail CRC fall back.
 SD_SPI_CHECK_DATA_CRC ?= 0
 
-# Docker image for reproducible ARM builds (see targets docker, docker_build).
+# Container runtime for reproducible ARM builds (supports docker and podman).
 RELEASE_VERSION ?= v1.5
 CONTAINER_NAME ?= retro-go-sd
 DOCKER_REPOSITORY ?= sylverb/retro-go-sd-builder
 DOCKER_IMAGE ?= $(DOCKER_REPOSITORY):$(RELEASE_VERSION)
+DOCKER_CMD ?= $(shell command -v docker >/dev/null 2>&1 && echo docker || { command -v podman >/dev/null 2>&1 && echo podman || echo docker; })
 DOCKER_TTY_FLAG := $(shell if [ -t 0 ]; then echo -it; else echo ""; fi)
-DOCKER_RUN := docker run --rm --init $(DOCKER_TTY_FLAG) \
+DOCKER_USB_FLAG := $(shell if [ -e /dev/bus/usb ]; then echo --device=/dev/bus/usb; fi)
+DOCKER_RUN := $(DOCKER_CMD) run --rm --init $(DOCKER_TTY_FLAG) \
     --network host \
     --name $(CONTAINER_NAME) \
     --hostname $(CONTAINER_NAME) \
     --add-host $(CONTAINER_NAME):127.0.0.1 \
     --user $(shell id -u):$(shell id -g) \
     -v $(CURDIR):/opt/workdir \
-    --device=/dev/bus/usb \
+    $(DOCKER_USB_FLAG) \
     $(DOCKER_IMAGE)
 
 # Set DOCKER=1 to run build/flash/release targets inside the container rather than locally.
 # docker_build and docker_shell are always Docker-specific and unaffected by this flag.
 DOCKER ?= 0
-# Forward all user-specified variables to the inner make, minus DOCKER itself.
-_DOCKER_FWDVARS := $(filter-out DOCKER=%,$(MAKEOVERRIDES))
+# Forward all user-specified variables to the inner make, minus container-wrapper vars.
+_DOCKER_FWDVARS := $(filter-out DOCKER=% DOCKER_CMD=% DOCKER_RUN=%,$(MAKEOVERRIDES))
 
 # Docker bulid args
 ARM_COMPILER_VERSION ?= 15.2.rel1
@@ -781,7 +783,7 @@ LDFLAGS += -Wl,--no-warn-rwx-segments
 # default action: build all (FrogFS has no gw_*_extflash.bin payload — flash frogfs.bin instead)
 ifeq ($(DOCKER),1)
 all: FORCE
-	$(V)$(DOCKER_RUN) $(MAKE) -j$$(nproc) all $(_DOCKER_FWDVARS) CHECK_DIRTY_SUBMODULE=0
+	$(V)$(DOCKER_RUN) sh -c 'exec make -j"$$(nproc)" "$$@"' _ all $(_DOCKER_FWDVARS) CHECK_DIRTY_SUBMODULE=0
 else
 all: CheckTools CheckDirtySubmodules $(BUILD_DIR) $(BUILD_DIR)/$(TARGET).elf $(BUILD_DIR)/$(TARGET)_intflash.bin $(BUILD_DIR)/$(TARGET)_intflash2.bin
 ifneq ($(SD_CARD),0)
@@ -983,7 +985,7 @@ start:  # Start code located at INTFLASH_ADDRESS
 
 ifeq ($(DOCKER),1)
 flash_intflash: FORCE
-	$(V)$(DOCKER_RUN) $(MAKE) flash_intflash $(_DOCKER_FWDVARS) CHECK_DIRTY_SUBMODULE=0
+	$(V)$(DOCKER_RUN) make flash_intflash $(_DOCKER_FWDVARS) CHECK_DIRTY_SUBMODULE=0
 else
 flash_intflash: $(BUILD_DIR)/$(TARGET)_intflash.bin
 	$(GNWMANAGER) flash $(INTFLASH_ADDRESS) $< -- start $(INTFLASH_ADDRESS)
@@ -993,7 +995,7 @@ endif
 
 ifeq ($(DOCKER),1)
 flash_extflash: FORCE
-	$(V)$(DOCKER_RUN) $(MAKE) flash_extflash $(_DOCKER_FWDVARS) CHECK_DIRTY_SUBMODULE=0
+	$(V)$(DOCKER_RUN) make flash_extflash $(_DOCKER_FWDVARS) CHECK_DIRTY_SUBMODULE=0
 else
 flash_extflash:
 ifeq ($(SD_CARD), 0)
@@ -1008,7 +1010,7 @@ endif
 # Programs both the external and internal flash.
 ifeq ($(DOCKER),1)
 flash: FORCE
-	$(V)$(DOCKER_RUN) $(MAKE) flash $(_DOCKER_FWDVARS) CHECK_DIRTY_SUBMODULE=0
+	$(V)$(DOCKER_RUN) make flash $(_DOCKER_FWDVARS) CHECK_DIRTY_SUBMODULE=0
 else
 flash: CheckTools CheckDirtySubmodules $(BUILD_DIR)/$(TARGET)_intflash.bin $(if $(filter-out 0,$(SD_CARD)),$(BUILD_DIR)/$(TARGET)_extflash.bin,)
 ifeq ($(SD_CARD), 0)
@@ -1318,7 +1320,7 @@ littlefs_image: $(LITTLEFS_IMAGE)
 
 ifeq ($(DOCKER),1)
 flash_sd: FORCE
-	$(V)$(DOCKER_RUN) $(MAKE) flash_sd $(_DOCKER_FWDVARS) CHECK_DIRTY_SUBMODULE=0
+	$(V)$(DOCKER_RUN) make flash_sd $(_DOCKER_FWDVARS) CHECK_DIRTY_SUBMODULE=0
 else
 flash_sd: CheckTools CheckDirtySubmodules $(BUILD_DIR)/$(TARGET)_intflash.bin create_sd_data
 	@$(GNWMANAGER) flash $(INTFLASH_ADDRESS) $(BUILD_DIR)/$(TARGET)_intflash.bin \
@@ -1341,7 +1343,7 @@ release: FORCE
 ifeq ($(SD_CARD),0)
 	$(error release target requires SD_CARD=1)
 endif
-	$(V)$(DOCKER_RUN) $(MAKE) -j$$(nproc) release $(_DOCKER_FWDVARS) CHECK_DIRTY_SUBMODULE=0
+	$(V)$(DOCKER_RUN) sh -c 'exec make -j"$$(nproc)" "$$@"' _ release $(_DOCKER_FWDVARS) CHECK_DIRTY_SUBMODULE=0
 else
 release: CheckTools CheckDirtySubmodules $(BUILD_DIR)/$(TARGET)_intflash.bin create_sd_data firmware_update
 ifeq ($(SD_CARD),0)
@@ -1354,7 +1356,7 @@ endif
 
 ifeq ($(DOCKER),1)
 release_sdpush: FORCE
-	$(V)$(DOCKER_RUN) $(MAKE) release_sdpush $(_DOCKER_FWDVARS) CHECK_DIRTY_SUBMODULE=0
+	$(V)$(DOCKER_RUN) make release_sdpush $(_DOCKER_FWDVARS) CHECK_DIRTY_SUBMODULE=0
 else
 release_sdpush: release
 	@$(GNWMANAGER) sdpush --file $(RELEASE_FOLDER)/retro-go_update.bin --dest-path "/" \
@@ -1613,7 +1615,7 @@ dump_screenshot:
 .PHONY: dump_screenshot
 
 docker_build:
-	$(V)docker build --network=host --build-arg ARM_COMPILER_VERSION=$(ARM_COMPILER_VERSION) -f Dockerfile --tag $(DOCKER_IMAGE) .
+	$(V)$(DOCKER_CMD) build --network=host --build-arg ARM_COMPILER_VERSION=$(ARM_COMPILER_VERSION) -f Dockerfile --tag $(DOCKER_IMAGE) .
 .PHONY: docker_build
 
 # This is used to update multi arch (amd64/arm64) image on docker.io
